@@ -1,16 +1,18 @@
 import json
 import os
+import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import httpx
 import telebot
-from openai import OpenAI
+from openai import APITimeoutError, OpenAI
 from pinecone import Pinecone
 
 from main import make_bot, reply_for
-from rag import BATCH_SIZE, DIMENSION, RagAgent, check_index
+from rag import BATCH_SIZE, RagAgent
 from web_sources import CHUNK_SIZE, SourceError, cat_fact, parse_page, public_target, split_text
 
 
@@ -55,30 +57,49 @@ class BotTests(unittest.TestCase):
         self.assertIn("/help", reply_for(agent, 7, "/unknown"))
 
 
-@unittest.skipUnless(os.getenv("RAG_TEST_INDEX_HOST"), "Для интеграционного теста укажите RAG_TEST_INDEX_HOST")
-class PineconeFlow(unittest.TestCase):
-    """Real Pinecone data plane; only the model and Telegram transports are test doubles."""
+    def test_proxy_timeout_returns_source_excerpt(self):
+        index = Mock()
+        index.documents.list.return_value.pages.return_value = [SimpleNamespace(items=[SimpleNamespace(id="doc-1")])]
+        hit = Mock(score=1.0)
+        hit.get.side_effect = {"source": "https://example.org/archive", "chunk_text": "Архив в Туле."}.get
+        index.documents.search.return_value.matches = [hit]
+        client = Mock()
+        client.chat.completions.create.side_effect = APITimeoutError(request=httpx.Request("POST", "https://example.org"))
+        answer = RagAgent(index, client, "test-chat").answer(7, "Где архив?")
+        self.assertIn("Нет связи с ProxyAPI", answer)
+        self.assertIn("Архив в Туле.", answer)
+        self.assertIn("https://example.org/archive", answer)
 
-    def setUp(self):
-        self.index = Pinecone(api_key=os.getenv("RAG_TEST_INDEX_KEY", "local-test")).Index(
-            host=os.environ["RAG_TEST_INDEX_HOST"])
-        self.chat_id = uuid4().int >> 76
-        self.addCleanup(self.index.delete, namespace=f"chat-{self.chat_id}", delete_all=True)
-        self.fail_after_one_batch = False
-        self.embedding_calls = 0
+    def test_interrupted_import_keeps_first_chunk_unpublished(self):
+        index = Mock()
+        index.documents.list.return_value = iter([])
+        index.documents.upsert.side_effect = [None, RuntimeError("unavailable")]
+        agent = RagAgent(index, Mock(), "test-chat")
+        html = "<article>" + ("Городской архив находится в Туле. " * 1000) + "</article>"
+        page = parse_page("https://example.org/archive", html.encode(), "utf-8")
+        self.assertGreater(len(page.chunks), BATCH_SIZE)
+        with self.assertRaises(RuntimeError):
+            agent.save_page(7, page)
+        saved = index.documents.upsert.call_args_list[0].kwargs["documents"]
+        self.assertTrue(all(item["_id"].startswith("part-") for item in saved))
+        final_batch = index.documents.upsert.call_args_list[1].kwargs["documents"]
+        self.assertTrue(final_batch[0]["_id"].startswith("doc-"))
+
+
+@unittest.skipUnless(os.getenv("RAG_TEST_INDEX_HOST") and os.getenv("RAG_TEST_INDEX_KEY"),
+                     "Нужны RAG_TEST_INDEX_HOST и RAG_TEST_INDEX_KEY для Documents API")
+class PineconeFlow(unittest.TestCase):
+    def test_private_chat_and_document_search(self):
+        index = Pinecone(api_key=os.environ["RAG_TEST_INDEX_KEY"]).index(host=os.environ["RAG_TEST_INDEX_HOST"])
+        chat = uuid4().int
+        question = "Где находится архив?"
+        url = "https://example.org/archive"
+        page = parse_page(url, "<article>Городской архив находится в Туле.</article>".encode(), "utf-8")
 
         def model_api(request):
-            body = json.loads(request.content)
-            if request.url.path.endswith("/embeddings"):
-                self.embedding_calls += 1
-                if self.fail_after_one_batch and self.embedding_calls == 2:
-                    return httpx.Response(503, json={"error": {"message": "Unavailable"}})
-                data = [{"index": i, "object": "embedding", "embedding": [1.0] + [0.0] * (DIMENSION - 1)}
-                        for i, _ in enumerate(body["input"])]
-                return httpx.Response(200, json={"object": "list", "model": "test", "data": data,
-                                                 "usage": {"prompt_tokens": 1, "total_tokens": 1}})
-            context = json.loads(body["messages"][-1]["content"])
-            self.assertEqual(context["вопрос"], "Где находится архив?")
+            self.assertTrue(request.url.path.endswith("/chat/completions"))
+            context = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            self.assertEqual(context["вопрос"], question)
             self.assertIn("Туле", context["фрагменты"][0]["текст"])
             answer = {"index": 0, "finish_reason": "stop",
                       "message": {"role": "assistant", "content": "В Туле [1]."}}
@@ -88,34 +109,24 @@ class PineconeFlow(unittest.TestCase):
         client = OpenAI(api_key="local-test", max_retries=0,
                         http_client=httpx.Client(transport=httpx.MockTransport(model_api)))
         self.addCleanup(client.close)
-        self.agent = RagAgent(self.index, client, "test-embedding", "test-chat")
-
-    def test_private_chat_and_interrupted_import(self):
-        from openai import APIStatusError
-
-        check_index(self.index)
-        url = "https://example.org/archive"
-        html = "<article>" + ("Городской архив находится в Туле. " * 1000) + "</article>"
-        page = parse_page(url, html.encode(), "utf-8")
-        self.assertGreater(len(page.chunks), BATCH_SIZE)
-        self.fail_after_one_batch = True
-        with self.assertRaises(APIStatusError):
-            self.agent.save_page(self.chat_id, page)
-        self.assertIn("нет материалов", self.agent.answer(self.chat_id, "Где находится архив?"))
-        self.fail_after_one_batch = False
-
-        bot = make_bot("12345:test", self.agent)
+        bot = make_bot("12345:test", RagAgent(index, client, "test-chat"))
         with patch.object(bot, "send_chat_action"), patch.object(bot, "send_message") as send:
-            def dispatch(text, chat):
+            def dispatch(text, chat_id):
                 update = telebot.types.Update.de_json({"update_id": 1, "message": {"message_id": 1,
-                    "date": 1, "chat": {"id": chat, "type": "private"}, "text": text}})
+                    "date": 1, "chat": {"id": chat_id, "type": "private"}, "text": text}})
                 bot.process_new_updates([update])
                 return send.call_args.args[1]
 
             with patch("rag.read_page", return_value=page):
-                self.assertIn("Сохранено", dispatch("/add_url " + url, self.chat_id))
-                self.assertIn("уже есть", dispatch("/add_url " + url, self.chat_id))
-            response = dispatch("Где находится архив?", self.chat_id)
-            self.assertIn("В Туле [1]", response)
-            self.assertIn(url, response)
-            self.assertIn("нет материалов", dispatch("Где находится архив?", self.chat_id + 1))
+                self.assertIn("Сохранено", dispatch("/add_url " + url, chat))
+                self.addCleanup(index.delete_namespace, name=f"chat-{chat}")
+                deadline = time.monotonic() + 90
+                while True:
+                    response = dispatch(question, chat)
+                    if "нет материалов" not in response or time.monotonic() >= deadline:
+                        break
+                    time.sleep(2)
+                self.assertIn("В Туле [1]", response)
+                self.assertIn(url, response)
+                self.assertIn("уже есть", dispatch("/add_url " + url, chat))
+            self.assertIn("нет материалов", dispatch(question, chat + 1))

@@ -6,7 +6,7 @@ from pathlib import Path
 import telebot
 from dotenv import load_dotenv
 from openai import OpenAIError
-from pinecone.exceptions import PineconeException
+from pinecone import PineconeError
 from telebot import types, util
 
 from rag import RagAgent, check_index, connect_index, required
@@ -57,7 +57,7 @@ def make_bot(token: str, agent: RagAgent) -> telebot.TeleBot:
             answer = reply_for(agent, message.chat.id, message.text)
         except SourceError as exc:
             answer = str(exc)
-        except (OpenAIError, PineconeException) as exc:
+        except (OpenAIError, PineconeError) as exc:
             LOG.warning("Ошибка внешнего сервиса: %s", type(exc).__name__)
             answer = "Не удалось обратиться к базе или к модели. Попробуйте позже."
         except Exception as exc:
@@ -99,5 +99,5 @@ if __name__ == "__main__":
         main()
     except (ValueError, TimeoutError) as error:
         raise SystemExit(str(error)) from None
-    except (PineconeException, OpenAIError, telebot.apihelper.ApiException) as error:
+    except (PineconeError, OpenAIError, telebot.apihelper.ApiException) as error:
         raise SystemExit(f"Сервис недоступен ({type(error).__name__}). Проверьте сеть и настройки .env.") from None

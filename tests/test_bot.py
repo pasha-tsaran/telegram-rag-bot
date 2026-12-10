@@ -56,6 +56,26 @@ class BotTests(unittest.TestCase):
         self.assertIn("/add_url", reply_for(agent, 7, "/help"))
         self.assertIn("/help", reply_for(agent, 7, "/unknown"))
 
+    def test_help_delivers_examples_without_calling_services(self):
+        agent = Mock()
+        agent.answer.return_value = "Ответ по статье"
+        bot = make_bot("12345:test", agent)
+        with patch.object(bot, "send_chat_action") as typing, patch.object(bot, "send_message") as send:
+            for text in ("/help", "/help@MEMORYNemo_bot", "/start", "Help", "Хелп", "помощь"):
+                with self.subTest(text=text):
+                    update = telebot.types.Update.de_json({"update_id": 1, "message": {"message_id": 7,
+                        "date": 1, "chat": {"id": 7, "type": "private"}, "text": text}})
+                    bot.process_new_updates([update])
+                    self.assertEqual(send.call_count, 1)
+                    reply = send.call_args.args[1]
+                    self.assertIn("/add_url https://", reply)
+                    self.assertIn("/search ", reply)
+                    self.assertIn("/fact", reply)
+                    self.assertIn("/help", reply)
+                    send.reset_mock()
+            typing.assert_not_called()
+        self.assertFalse(agent.mock_calls)
+
 
     def test_proxy_timeout_returns_source_excerpt(self):
         index = Mock()

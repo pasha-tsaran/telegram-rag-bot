@@ -13,25 +13,34 @@ from rag import RagAgent, check_index, connect_index, required
 from web_sources import SourceError, cat_fact
 
 HELP = (
-    "Пришлите ссылку командой /add_url, затем задайте вопрос по странице. "
-    "Я поищу ответ в материалах этого чата и приложу источники.\n\n"
-    "/add_url <адрес> — сохранить страницу\n"
-    "/search <вопрос> — найти ответ (можно просто написать вопрос)\n"
-    "/fact — получить случайный факт о кошках на английском\n"
-    "/help — показать команды"
+    "Я сохраняю статьи по ссылкам и отвечаю на вопросы по материалам этого чата. "
+    "К ответу прикладываю ссылки на источники.\n\n"
+    "1. Добавь страницу. Отправь, например:\n"
+    "/add_url https://example.com/\n\n"
+    "2. Когда я сообщу, что сохранил страницу, задай вопрос:\n"
+    "/search Для чего предназначен этот домен?\n"
+    "Можно написать тот же вопрос обычным сообщением.\n\n"
+    "/fact — получить случайный факт о кошках на английском.\n"
+    "/help — открыть эту памятку. Можно также написать «помощь» или «хелп»."
 )
 LOG = logging.getLogger("ragbot")
 
 
+def is_help_request(text: str) -> bool:
+    text = text.strip().casefold()
+    if text in {"", "help", "хелп", "помощь"}:
+        return True
+    command = text.split(maxsplit=1)[0].partition("@")[0]
+    return command in {"/start", "/help"}
+
+
 def reply_for(agent: RagAgent, chat_id: int, text: str) -> str:
     text = text.strip()
-    if not text:
+    if is_help_request(text):
         return HELP
     head, *rest = text.split(maxsplit=1)
     command = head.split("@", 1)[0].lower()
     argument = rest[0] if rest else ""
-    if command in {"/start", "/help"}:
-        return HELP
     if command == "/fact":
         return f"{cat_fact()}\n\nИсточник: https://catfact.ninja"
     if command == "/add_url":
@@ -53,7 +62,8 @@ def make_bot(token: str, agent: RagAgent) -> telebot.TeleBot:
     @bot.message_handler(content_types=["text"], chat_types=["private"])
     def handle(message):
         try:
-            bot.send_chat_action(message.chat.id, "typing")
+            if not is_help_request(message.text):
+                bot.send_chat_action(message.chat.id, "typing")
             answer = reply_for(agent, message.chat.id, message.text)
         except SourceError as exc:
             answer = str(exc)
@@ -65,6 +75,8 @@ def make_bot(token: str, agent: RagAgent) -> telebot.TeleBot:
             answer = "Не удалось обработать сообщение. Попробуйте ещё раз."
         for part in util.smart_split(answer, chars_per_string=1800):
             bot.send_message(message.chat.id, part, disable_web_page_preview=True)
+        if answer == HELP:
+            LOG.info("Telegram подтвердил отправку памятки.")
     return bot
 
 
@@ -87,7 +99,7 @@ def main():
         types.BotCommand("add_url", "Добавить страницу"),
         types.BotCommand("search", "Задать вопрос"),
         types.BotCommand("fact", "Случайный факт о кошках"),
-        types.BotCommand("help", "Помощь"),
+        types.BotCommand("help", "Памятка с примерами запросов"),
     ], scope=types.BotCommandScopeAllPrivateChats())
     print(f"Бот @{bot.get_me().username} запущен. Для остановки нажмите Ctrl+C.", flush=True)
     bot.infinity_polling(allowed_updates=["message"])
@@ -95,6 +107,7 @@ def main():
 
 if __name__ == "__main__":
     logging.basicConfig(format="%(levelname)s %(name)s: %(message)s", level=logging.WARNING)
+    LOG.setLevel(logging.INFO)
     try:
         main()
     except (ValueError, TimeoutError) as error:

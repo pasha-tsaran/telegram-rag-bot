@@ -54,15 +54,16 @@ class RagAgent:
 
     @classmethod
     def from_env(cls):
-        client = OpenAI(api_key=required("OPENAI_API_KEY"),
-                        base_url=os.getenv("OPENAI_BASE_URL") or None, timeout=35, max_retries=1)
+        client = OpenAI(api_key=required("PROXYAPI_KEY"),
+                        base_url=os.getenv("PROXYAPI_BASE_URL") or "https://api.proxyapi.ru/v1",
+                        timeout=35, max_retries=1)
         return cls(connect_index(), client,
-                   os.getenv("EMBEDDING_MODEL") or "text-embedding-3-small",
-                   os.getenv("CHAT_MODEL") or "gpt-4o-mini")
+                   os.getenv("EMBEDDING_MODEL") or "openai/text-embedding-3-small",
+                   os.getenv("CHAT_MODEL") or "openai/gpt-4o-mini")
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         data = self.client.embeddings.create(model=self.embedding_model, input=texts,
-                                             dimensions=DIMENSION).data
+                                             dimensions=DIMENSION, encoding_format="float").data
         ordered = sorted(data, key=lambda row: row.index)
         if ([row.index for row in ordered] != list(range(len(texts)))
                 or any(len(row.embedding) != DIMENSION for row in ordered)):

@@ -15,7 +15,7 @@
 
 1. Создайте бота в [BotFather](https://t.me/BotFather) командой `/newbot` и получите токен.
 2. В [консоли Pinecone](https://app.pinecone.io/) создайте **serverless**-индекс для собственных векторов. Выберите тип **dense**, размерность **1536** и метрику **cosine**. Скопируйте **Host** из карточки индекса и API-ключ того же проекта.
-3. Подготовьте ключ OpenAI или совместимого провайдера с поддержкой `/embeddings` и `/chat/completions`. По умолчанию используются `text-embedding-3-small` для поиска и `gpt-4o-mini` для ответов.
+3. Создайте ключ в [личном кабинете ProxyAPI](https://console.proxyapi.ru/). Бот использует `openai/text-embedding-3-small` для поиска и `openai/gpt-4o-mini` для ответов.
 
 ## Запуск
 
@@ -27,7 +27,7 @@ py -3.12 -m venv .venv
 if (!(Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-Впишите в `.env` значения `TELEGRAM_BOT_TOKEN`, `PINECONE_API_KEY`, `PINECONE_INDEX_HOST` и `OPENAI_API_KEY`. Для совместимого провайдера укажите его `OPENAI_BASE_URL` и доступные ему модели. Модель эмбеддингов должна поддерживать параметр `dimensions=1536`. Для другой модели эмбеддингов используйте отдельный индекс.
+Впишите в `.env` токен Telegram, ключ проекта Pinecone и ключ ProxyAPI (`PROXYAPI_KEY`). В строку `PINECONE_INDEX_HOST=` вставьте полный адрес из поля **HOST** в карточке вашего индекса. Базовый адрес ProxyAPI уже задан в шаблоне — `https://api.proxyapi.ru/v1`.
 
 ```powershell
 .\.venv\Scripts\python.exe main.py check
